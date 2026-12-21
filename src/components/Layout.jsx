@@ -24,7 +24,11 @@ export default function Layout() {
         <Logo />
         <button className="btn primary block" onClick={() => navigate('/templates')}>+ New sermon</button>
         <NavLink end to="/" className="nav-link">All sermons</NavLink>
+        <NavLink to="/library" className="nav-link">Library</NavLink>
+        <NavLink to="/series" className="nav-link">Series</NavLink>
+        <NavLink to="/calendar" className="nav-link">Calendar</NavLink>
         <NavLink to="/templates" className="nav-link">Templates</NavLink>
+        <NavLink to="/shared" className="nav-link">Shared with me</NavLink>
         <div className="sidebar-foot">
           <ThemeSwitcher />
           <div className="muted small" title={session?.user?.email}>{session?.user?.email}</div>

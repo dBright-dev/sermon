@@ -12,16 +12,30 @@ const EXPIRY = [
   ['7d', 'Expires in 7 days', 7],
 ];
 
+export const ROLES = [
+  ['editor', 'Editor', 'Can edit and comment'],
+  ['commenter', 'Commenter', 'Can read and comment'],
+  ['viewer', 'Viewer', 'Can read only'],
+];
+
 export default function ShareDialog({ sermonId, onClose }) {
   const [links, setLinks] = useState([]);
+  const [people, setPeople] = useState([]);
   const [expiry, setExpiry] = useState('7d');
   const [copied, setCopied] = useState('');
   const [error, setError] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState('editor');
+  const [inviting, setInviting] = useState(false);
+  const [inviteMsg, setInviteMsg] = useState('');
 
   const load = useCallback(async () => {
-    const { data, error: err } = await supabase
-      .from('share_links').select('*').eq('sermon_id', sermonId).order('created_at', { ascending: false });
-    if (err) setError(err.message); else setLinks(data);
+    const [l, p] = await Promise.all([
+      supabase.from('share_links').select('*').eq('sermon_id', sermonId).order('created_at', { ascending: false }),
+      supabase.rpc('list_collaborators', { p_sermon: sermonId }),
+    ]);
+    if (l.error) setError(l.error.message); else setLinks(l.data);
+    if (!p.error) setPeople(p.data || []);
   }, [sermonId]);
 
   useEffect(() => { load(); }, [load]);
@@ -50,39 +64,91 @@ export default function ShareDialog({ sermonId, onClose }) {
     setTimeout(() => setCopied(''), 1500);
   }
 
+  async function invite(e) {
+    e.preventDefault();
+    setInviting(true); setError(''); setInviteMsg('');
+    const { error: err } = await supabase.rpc('invite_collaborator', { p_sermon: sermonId, p_email: email, p_role: role });
+    setInviting(false);
+    if (err) return setError(err.message);
+    setInviteMsg(`${email} can now open this sermon from “Shared with me”.`);
+    setEmail('');
+    load();
+  }
+
+  async function changeRole(userId, next) {
+    const { error: err } = await supabase.from('sermon_collaborators').update({ role: next }).eq('sermon_id', sermonId).eq('user_id', userId);
+    if (err) setError(err.message); else load();
+  }
+
+  async function removePerson(userId) {
+    const { error: err } = await supabase.from('sermon_collaborators').delete().eq('sermon_id', sermonId).eq('user_id', userId);
+    if (err) setError(err.message); else load();
+  }
+
   return (
     <div className="overlay" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog card" role="dialog" aria-modal="true" aria-labelledby="share-title">
-        <h2 id="share-title" className="serif">Share a read-only link</h2>
-        <p className="muted small">Anyone with the link can read this sermon. No account needed.</p>
-
-        <div className="row gap wrap">
-          <select value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Link expiry">
-            {EXPIRY.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-          </select>
-          <button className="btn primary" onClick={create}>Create link</button>
-        </div>
-
+      <div className="dialog card wide" role="dialog" aria-modal="true" aria-labelledby="share-title">
+        <h2 id="share-title" className="serif">Share this sermon</h2>
         {error && <p className="error" role="alert">{error}</p>}
 
-        <ul className="link-list">
-          {links.map((l) => {
-            const expired = l.expires_at && new Date(l.expires_at) < new Date();
-            return (
-              <li key={l.id}>
-                <code>{`${window.location.origin}/s/${l.token}`}</code>
-                <span className="muted small">
-                  {expired ? 'Expired' : l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'No expiry'}
-                </span>
-                <span className="row gap">
-                  <button className="link-btn" onClick={() => copy(l.token)}>{copied === l.token ? 'Copied' : 'Copy'}</button>
-                  <button className="link-btn danger-text" onClick={() => revoke(l.id)}>Revoke</button>
-                </span>
+        <section aria-labelledby="people-h" className="share-section">
+          <h3 id="people-h" className="eyebrow">People</h3>
+          <form onSubmit={invite} className="invite-form">
+            <label className="field grow"><span className="sr-only">Email</span>
+              <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="associate@church.org" />
+            </label>
+            <label className="field"><span className="sr-only">Role</span>
+              <select value={role} onChange={(e) => setRole(e.target.value)}>
+                {ROLES.map(([k, label, hint]) => <option key={k} value={k}>{label}: {hint}</option>)}
+              </select>
+            </label>
+            <button className="btn primary" disabled={inviting}>{inviting ? 'Inviting…' : 'Invite'}</button>
+          </form>
+          {inviteMsg && <p className="muted small" role="status">{inviteMsg}</p>}
+          <ul className="people-list">
+            {people.map((p) => (
+              <li key={p.user_id}>
+                <span className="grow"><strong>{p.name || p.email || 'Collaborator'}</strong>{p.email && p.name && <span className="muted small"> {p.email}</span>}</span>
+                <label className="field"><span className="sr-only">Role for {p.name || p.email}</span>
+                  <select value={p.role} onChange={(e) => changeRole(p.user_id, e.target.value)}>
+                    {ROLES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                  </select>
+                </label>
+                <button className="link-btn danger-text" onClick={() => removePerson(p.user_id)}>Remove</button>
               </li>
-            );
-          })}
-          {links.length === 0 && <li className="muted small">No links yet.</li>}
-        </ul>
+            ))}
+            {people.length === 0 && <li className="muted small">Only you so far. Invite someone who already has a Sanctuary account.</li>}
+          </ul>
+        </section>
+
+        <section aria-labelledby="link-h" className="share-section">
+          <h3 id="link-h" className="eyebrow">Read-only link</h3>
+          <p className="muted small">Anyone with the link can read this sermon. No account needed.</p>
+          <div className="row gap wrap">
+            <select value={expiry} onChange={(e) => setExpiry(e.target.value)} aria-label="Link expiry">
+              {EXPIRY.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
+            <button className="btn" onClick={create}>Create link</button>
+          </div>
+          <ul className="link-list">
+            {links.map((l) => {
+              const expired = l.expires_at && new Date(l.expires_at) < new Date();
+              return (
+                <li key={l.id}>
+                  <code>{`${window.location.origin}/s/${l.token}`}</code>
+                  <span className="muted small">
+                    {expired ? 'Expired' : l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'No expiry'}
+                  </span>
+                  <span className="row gap">
+                    <button className="link-btn" onClick={() => copy(l.token)}>{copied === l.token ? 'Copied' : 'Copy'}</button>
+                    <button className="link-btn danger-text" onClick={() => revoke(l.id)}>Revoke</button>
+                  </span>
+                </li>
+              );
+            })}
+            {links.length === 0 && <li className="muted small">No links yet.</li>}
+          </ul>
+        </section>
 
         <div className="row end"><button className="btn" onClick={onClose}>Done</button></div>
       </div>
