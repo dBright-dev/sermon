@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase.js';
 import { useAuth } from '../auth.jsx';
+import { markStep } from '../lib/onboarding.js';
 import {
   ACCEPT, BUCKET, QUOTA_BYTES, formatBytes, sha256, stripExtension, storagePathFor, validateFile,
 } from '../lib/files.js';
@@ -99,6 +100,7 @@ export default function UploadDialog({ folders, defaultFolderId, initialFiles = 
       }
     }
     setRunning(false);
+    markStep(session.user.id, 'upload');
     onDone();
   }
 

@@ -5,9 +5,13 @@ import { useAuth } from '../auth.jsx';
 import { useAutosave } from '../hooks/useAutosave.js';
 import { useSermonRealtime } from '../hooks/useSermonRealtime.js';
 import AutoTextarea from '../components/AutoTextarea.jsx';
+import SlashTextarea from '../components/SlashTextarea.jsx';
 import ShareDialog from '../components/ShareDialog.jsx';
 import CommentsDialog from '../components/CommentsDialog.jsx';
 import VersionCompare from '../components/VersionCompare.jsx';
+import PreachedPanel from '../components/PreachedPanel.jsx';
+import { markStep } from '../lib/onboarding.js';
+import { rememberRecent } from '../lib/recent.js';
 import { CommentIcon } from '../components/Icons.jsx';
 import { downloadDocx, downloadMarkdown } from '../lib/export.js';
 import { diffSermon, snapshotKey } from '../lib/diff.js';
@@ -49,6 +53,8 @@ function Editor({ id }) {
   const [notice, setNotice] = useState('');
   const [loadError, setLoadError] = useState('');
   const [conflicts, setConflicts] = useState({});
+  const [online, setOnline] = useState(() => navigator.onLine);
+  const [recovery, setRecovery] = useState(null);
 
   const clientId = useRef(crypto.randomUUID());   // identifies this tab, so it can ignore its own saves
   const baseRef = useRef(null);                    // the last version we know the server has
@@ -84,6 +90,14 @@ function Editor({ id }) {
       lastSnapRef.current = snapshotKey(s.data);
       setRole(r.data || null);
       setSermon(s.data);
+      rememberRecent({ type: 'sermon', id: s.data.id, title: s.data.title, path: `/sermons/${s.data.id}` });
+      try {
+        const raw = localStorage.getItem(`sanctuary-draft-${id}`);
+        const b = raw && JSON.parse(raw);
+        // Only offer it if the server has not moved on since the copy was taken.
+        if (b && b.base === s.data.updated_at && !sameContent({ ...s.data, ...b.sermon }, s.data)) setRecovery(b);
+        else if (b) localStorage.removeItem(`sanctuary-draft-${id}`);
+      } catch { /* ignore */ }
     });
     return () => { cancelled = true; };
   }, [id]);
@@ -158,7 +172,7 @@ function Editor({ id }) {
         const s = attempt === 0 ? first : sermonRef.current;
         if (sameContent(s, baseRef.current)) return; // nothing new to write, which also stops echo loops
         const { data, error } = await supabase.from('sermons').update({
-          title: s.title,
+          title: s.title.trim() || 'Untitled sermon',
           date: s.date || null,
           status: s.status,
           tags: s.tags,
@@ -184,6 +198,25 @@ function Editor({ id }) {
   }, [syncRemote]);
 
   const saveState = useAutosave(canEdit ? sermon : null, persist, 700);
+
+  // A copy of unsaved work stays on this device, so a lost connection or a closed tab does not lose it.
+  useEffect(() => {
+    if (!sermon || !canEdit) return;
+    try {
+      if (saveState === 'saved') localStorage.removeItem(`sanctuary-draft-${id}`);
+      else if (!recovery) {
+        const { title, content, manuscript, date, status, tags } = sermon;
+        localStorage.setItem(`sanctuary-draft-${id}`, JSON.stringify({ base: stampRef.current, at: Date.now(), sermon: { title, content, manuscript, date, status, tags } }));
+      }
+    } catch { /* storage full or blocked: the live copy still exists */ }
+  }, [sermon, saveState, canEdit, id, recovery]);
+
+  useEffect(() => {
+    const on = () => { setOnline(true); setSermon((s) => (s ? { ...s } : s)); syncRemote(null); };
+    const off = () => setOnline(false);
+    window.addEventListener('online', on); window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, [syncRemote]);
 
   const { peers, status: liveStatus, setSection } = useSermonRealtime({
     sermonId: id, userId, name: myName, clientId: clientId.current,
@@ -261,8 +294,14 @@ function Editor({ id }) {
     loadVersions();
   }
 
-  function restore(v) {
-    if (!window.confirm('Restore this version? Save the current text as a version first if you want to keep it.')) return;
+  async function restore(v) {
+    if (!window.confirm('Restore this version? Your current text is saved as a version first, so you can come back to it.')) return;
+    const { error: snapErr } = await supabase.from('sermon_versions').insert({
+      sermon_id: sermon.id, title: sermon.title, content: sermon.content,
+      manuscript: sermon.manuscript, saved_by: userId, label: 'Before restore',
+    });
+    if (snapErr) return flash(`Could not keep a copy of the current text, so nothing was restored. ${snapErr.message}`, 5000);
+    loadVersions();
     patch({ title: v.title ?? sermon.title, content: v.content, manuscript: v.manuscript });
     setCompare(null);
   }
@@ -298,7 +337,7 @@ function Editor({ id }) {
   const conflictKeys = Object.keys(conflicts);
   const hereIn = (sid) => peers.filter((p) => p.section === sid);
   const focusProps = (sid) => ({ onFocus: () => setSection(sid), onBlur: () => setSection(null) });
-  const statusText = conflictKeys.length ? 'Paused until you choose' : STATUS_LABEL[saveState];
+  const statusText = conflictKeys.length ? 'Paused until you choose' : !online && saveState !== 'saved' ? 'Kept on this device' : STATUS_LABEL[saveState];
   const statusClass = conflictKeys.length ? 'error' : saveState;
 
   return (
@@ -332,6 +371,16 @@ function Editor({ id }) {
             </ul>
           </div>
         )}
+        {!online && canEdit && <div className="banner warn" role="status">You are offline. Keep writing: your changes are kept on this device and save when the connection returns.</div>}
+        {recovery && (
+          <div className="banner warn" role="alert">
+            <span>We kept changes from {new Date(recovery.at).toLocaleString()} that were never saved.</span>
+            <span className="row gap">
+              <button className="btn small-btn" onClick={() => { setSermon((s) => ({ ...s, ...recovery.sermon })); setRecovery(null); }}>Restore them</button>
+              <button className="btn small-btn" onClick={() => { try { localStorage.removeItem(`sanctuary-draft-${id}`); } catch { /* ignore */ } setRecovery(null); }}>Discard</button>
+            </span>
+          </div>
+        )}
         {ro && <div className="banner info" role="status">{ROLE_NOTE[role] || 'You have read-only access.'}</div>}
 
         <div className="editor-bar">
@@ -353,7 +402,8 @@ function Editor({ id }) {
         </div>
 
         <article className="paper">
-          <input className="title-input serif" aria-label="Sermon title" value={sermon.title} readOnly={ro} onChange={(e) => patch({ title: e.target.value })} placeholder="Sermon title" {...focusProps('title')} />
+          <input className="title-input serif" aria-label="Sermon title" value={sermon.title} readOnly={ro} onChange={(e) => patch({ title: e.target.value })} placeholder="Sermon title"
+            onFocus={() => setSection('title')} onBlur={() => { setSection(null); if (canEdit && !sermon.title.trim()) { patch({ title: 'Untitled sermon' }); flash('A sermon needs a title, so it is called Untitled sermon for now.'); } }} />
           <div className="meta-row">
             <label className="inline-field"><span className="sr-only">Date</span>
               <input type="date" value={sermon.date || ''} disabled={ro} onChange={(e) => patch({ date: e.target.value })} />
@@ -383,13 +433,16 @@ function Editor({ id }) {
                     </span>
                   </div>
                   {s.prompt && <p className="prompt">{s.prompt}</p>}
-                  <AutoTextarea
+                  <SlashTextarea
+                    id={`body-${s.id}`}
                     className={`body-input${s.type === 'big_idea' ? ' big' : ''}`}
                     aria-label={`${s.title} content`}
                     value={s.body}
                     readOnly={ro}
-                    placeholder={ro ? '' : 'Write here. Start a line with “- ” for a bullet.'}
-                    onChange={(e) => updateSection(s.id, { body: e.target.value })}
+                    placeholder={ro ? '' : 'Write here. Type / for scripture, a quote or a new section.'}
+                    onValueChange={(body) => updateSection(s.id, { body })}
+                    onAddSection={(type) => { const next = [...sections]; next.splice(i + 1, 0, newSection(type)); setSections(next); }}
+                    onComment={() => setCommentSection(s.id)}
                     {...focusProps(s.id)}
                   />
                 </section>
@@ -475,12 +528,14 @@ function Editor({ id }) {
         <div>
           <h3 className="eyebrow">Export</h3>
           <div className="stack">
-            <button className="btn" onClick={() => downloadDocx(exportable)}>Download Word (.docx)</button>
-            <button className="btn" onClick={() => downloadMarkdown(exportable)}>Download Markdown</button>
-            <button className="btn" onClick={() => window.open(`/sermons/${sermon.id}/print?style=standard`, '_blank')}>Print or save as PDF</button>
+            <button className="btn" onClick={() => { markStep(userId, 'export'); downloadDocx(exportable); }}>Download Word (.docx)</button>
+            <button className="btn" onClick={() => { markStep(userId, 'export'); downloadMarkdown(exportable); }}>Download Markdown</button>
+            <button className="btn" onClick={() => { markStep(userId, 'export'); window.open(`/sermons/${sermon.id}/print?style=standard`, '_blank'); }}>Print or save as PDF</button>
             <button className="btn" onClick={() => window.open(`/sermons/${sermon.id}/print?style=pulpit`, '_blank')}>Pulpit notes (large type)</button>
           </div>
         </div>
+
+        <PreachedPanel sermonId={sermon.id} canEdit={canEdit} />
 
         <div>
           <h3 className="eyebrow">Versions</h3>

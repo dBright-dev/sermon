@@ -59,6 +59,27 @@ export default function FilesPage() {
 
   useEffect(() => { loadFolders(); }, [loadFolders]);
   useEffect(() => {
+    if (params.get('upload')) {
+      setUpload({ files: [] });
+      const next = new URLSearchParams(params); next.delete('upload'); setParams(next, { replace: true });
+    }
+  }, [params, setParams]);
+
+  // Uploads that never finished (tab closed, signal lost) are cleaned up here, for this person's own files only.
+  useEffect(() => {
+    (async () => {
+      const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const { data } = await supabase.from('files').select('id,storage_path')
+        .eq('owner_id', session.user.id).eq('status', 'uploading').lt('created_at', cutoff);
+      if (!data?.length) return;
+      await supabase.storage.from(BUCKET).remove(data.map((f) => f.storage_path));
+      await supabase.from('files').delete().in('id', data.map((f) => f.id));
+      loadItems();
+    })();
+    // runs once per visit
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.user.id]);
+  useEffect(() => {
     const t = setTimeout(loadItems, 250);
     return () => clearTimeout(t);
   }, [loadItems]);

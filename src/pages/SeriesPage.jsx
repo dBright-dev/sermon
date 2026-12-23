@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase.js';
 import { useAuth } from '../auth.jsx';
 import { formatDate } from '../lib/sermon.js';
+import { useSignedUrls } from '../lib/artwork.js';
 
 export default function SeriesPage() {
   const { session } = useAuth();
@@ -15,12 +16,13 @@ export default function SeriesPage() {
   const load = useCallback(async () => {
     const { data, error: err } = await supabase
       .from('series')
-      .select('id,title,description,start_date,end_date,sermons(count)')
+      .select('id,title,description,start_date,end_date,owner_id,org_id,artwork_path,sermons(count)')
       .order('start_date', { ascending: false, nullsFirst: false });
     if (err) setError(err.message); else setSeries(data);
     setLoading(false);
   }, []);
   useEffect(() => { load(); }, [load]);
+  const art = useSignedUrls(series.map((s) => s.artwork_path));
 
   async function create(e) {
     e.preventDefault();
@@ -72,8 +74,9 @@ export default function SeriesPage() {
             const n = s.sermons?.[0]?.count ?? 0;
             return (
               <article key={s.id} className="card sermon-card">
+                {s.artwork_path && art[s.artwork_path] && <img className="series-art" src={art[s.artwork_path]} alt="" loading="lazy" />}
                 <div className="row between muted small">
-                  <span>{n} {n === 1 ? 'sermon' : 'sermons'}</span>
+                  <span>{n} {n === 1 ? 'sermon' : 'sermons'}{s.org_id && <span className="lock-badge">{s.owner_id === session.user.id ? 'Shared with team' : 'Team'}</span>}</span>
                   <span>{s.start_date ? formatDate(s.start_date) : 'No start date'}</span>
                 </div>
                 <h2 className="serif"><Link to={`/series/${s.id}`}>{s.title}</Link></h2>

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase.js';
 import { useAuth } from '../auth.jsx';
+import { useMyOrg } from '../lib/useMyOrg.js';
+import { markStep } from '../lib/onboarding.js';
 import { sectionsFromTemplate } from '../lib/sermon.js';
 
 const BLANK = {
@@ -14,6 +16,7 @@ const BLANK = {
 
 export default function TemplatesPage() {
   const { session } = useAuth();
+  const { org } = useMyOrg();
   const navigate = useNavigate();
   const [templates, setTemplates] = useState([]);
   const [favs, setFavs] = useState(new Set());
@@ -46,6 +49,7 @@ export default function TemplatesPage() {
       .select('id')
       .single();
     if (err) return setError(err.message);
+    markStep(session.user.id, 'template'); markStep(session.user.id, 'first_sermon');
     navigate(`/sermons/${data.id}`);
   }
 
@@ -62,6 +66,15 @@ export default function TemplatesPage() {
     setFavs(next);
   }
 
+  async function toggleTeam(tpl) {
+    const org_id = tpl.org_id ? null : org.id;
+    const { error: err } = await supabase.from('templates').update({ org_id }).eq('id', tpl.id);
+    if (err) return setError(err.message);
+    const next = { ...tpl, org_id };
+    setTemplates((list) => list.map((x) => (x.id === tpl.id ? next : x)));
+    setSelected(next);
+  }
+
   async function removeTemplate(tpl) {
     if (!window.confirm(`Delete template “${tpl.name}”?`)) return;
     const { error: err } = await supabase.from('templates').delete().eq('id', tpl.id);
@@ -71,7 +84,7 @@ export default function TemplatesPage() {
   }
 
   const visible = templates.filter((t) =>
-    filter === 'all' ? true : filter === 'favorites' ? favs.has(t.id) : filter === 'mine' ? t.owner_id === session.user.id : t.is_system
+    filter === 'all' ? true : filter === 'favorites' ? favs.has(t.id) : filter === 'mine' ? t.owner_id === session.user.id : filter === 'team' ? !!t.org_id : t.is_system
   );
 
   return (
@@ -84,7 +97,7 @@ export default function TemplatesPage() {
       </header>
 
       <div className="pills" role="group" aria-label="Filter templates">
-        {[['all', 'All'], ['system', 'System'], ['mine', 'Mine'], ['favorites', 'Favorites']].map(([k, label]) => (
+        {[['all', 'All'], ['system', 'System'], ['mine', 'Mine'], ...(org ? [['team', org.name]] : []), ['favorites', 'Favorites']].map(([k, label]) => (
           <button key={k} className={`pill${filter === k ? ' active' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
         ))}
       </div>
@@ -123,7 +136,10 @@ export default function TemplatesPage() {
             </ol>
             <div className="row gap">
               <button className="btn primary grow" onClick={() => useTemplate(selected)}>Use template</button>
-              {selected.owner_id === session.user.id && (
+              {selected.owner_id === session.user.id && org && (
+                <button className="btn" onClick={() => toggleTeam(selected)}>{selected.org_id ? 'Stop sharing' : 'Share with team'}</button>
+              )}
+              {(selected.owner_id === session.user.id || (selected.org_id && ['owner', 'admin'].includes(org?.role))) && !selected.is_system && (
                 <button className="btn" onClick={() => removeTemplate(selected)}>Delete</button>
               )}
             </div>

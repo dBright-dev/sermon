@@ -8,11 +8,13 @@ import EditorPage from './pages/EditorPage.jsx';
 import TemplatesPage from './pages/TemplatesPage.jsx';
 import PrintPage from './pages/PrintPage.jsx';
 import SharedPage from './pages/SharedPage.jsx';
+import SharedFilePage from './pages/SharedFilePage.jsx';
 import FilesPage from './pages/FilesPage.jsx';
 import FileDetailPage from './pages/FileDetailPage.jsx';
 import SeriesPage from './pages/SeriesPage.jsx';
 import SeriesDetailPage from './pages/SeriesDetailPage.jsx';
 import CalendarPage from './pages/CalendarPage.jsx';
+import TeamPage from './pages/TeamPage.jsx';
 import SharedWithMePage from './pages/SharedWithMePage.jsx';
 
 function SetupNotice() {
@@ -42,6 +44,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<AuthPage />} />
       <Route path="/s/:token" element={<SharedPage />} />
+      <Route path="/f/:token" element={<SharedFilePage />} />
       <Route element={<Protected />}>
         <Route path="/sermons/:id/print" element={<PrintPage />} />
         <Route element={<Layout />}>
@@ -54,6 +57,7 @@ export default function App() {
           <Route path="/series/:id" element={<SeriesDetailPage />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/shared" element={<SharedWithMePage />} />
+          <Route path="/team" element={<TeamPage />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

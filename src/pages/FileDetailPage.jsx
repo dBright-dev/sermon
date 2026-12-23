@@ -6,6 +6,8 @@ import { BUCKET, formatBytes, typeLabel } from '../lib/files.js';
 import { flatten, pathOf } from '../lib/folders.js';
 import { sectionsFromTemplate } from '../lib/sermon.js';
 import { formatDate } from '../lib/sermon.js';
+import { useMyOrg } from '../lib/useMyOrg.js';
+import FileShareDialog from '../components/FileShareDialog.jsx';
 
 const IMPORTABLE = ['docx', 'md', 'txt'];
 
@@ -13,6 +15,7 @@ export default function FileDetailPage() {
   const { id } = useParams();
   const { session } = useAuth();
   const navigate = useNavigate();
+  const { org } = useMyOrg();
   const [file, setFile] = useState(null);
   const [folders, setFolders] = useState([]);
   const [url, setUrl] = useState('');
@@ -22,6 +25,7 @@ export default function FileDetailPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   const load = useCallback(async () => {
     const [f, fo] = await Promise.all([
@@ -36,6 +40,16 @@ export default function FileDetailPage() {
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
+  // Signed links expire after 10 minutes; renew while the page stays open.
+  useEffect(() => {
+    if (!file?.storage_path) return undefined;
+    const t = setInterval(async () => {
+      const { data: signed } = await supabase.storage.from(BUCKET).createSignedUrl(file.storage_path, 600);
+      if (signed?.signedUrl) setUrl(signed.signedUrl);
+    }, 8 * 60 * 1000);
+    return () => clearInterval(t);
+  }, [file?.storage_path]);
+
   const flash = (m) => { setNotice(m); setTimeout(() => setNotice(''), 2500); };
 
   async function save(changes) {
@@ -46,7 +60,7 @@ export default function FileDetailPage() {
   }
 
   function saveTitle() {
-    if (!title.trim()) return setTitle(file.title);
+    if (!title.trim()) { setError('A file needs a title.'); return setTitle(file.title); }
     if (title.trim() !== file.title) save({ title: title.trim() });
   }
 
@@ -106,6 +120,7 @@ export default function FileDetailPage() {
   const options = flatten(folders);
   const cat = file.category;
   const ready = file.status === 'ready';
+  const mine = file.owner_id === session.user.id;
 
   return (
     <div className="page file-page">
@@ -118,14 +133,15 @@ export default function FileDetailPage() {
         <div className="grow">
           <label className="sr-only" htmlFor="file-title">Title</label>
           <input id="file-title" className="title-input serif" value={title} onChange={(e) => setTitle(e.target.value)}
-            onBlur={saveTitle} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
+            readOnly={!mine} onBlur={saveTitle} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
           <p className="muted small">{typeLabel(file.extension)} · {formatBytes(file.size_bytes)} · Added {formatDate(file.created_at.slice(0, 10))} · {file.original_name}</p>
         </div>
         <div className="row gap wrap">
           {IMPORTABLE.includes(file.extension) && ready && (
             <button className="btn" onClick={openAsSermon} disabled={busy}>{busy ? 'Importing…' : 'Open as sermon'}</button>
           )}
-          <button className="btn" onClick={remove}>Delete</button>
+          {mine && ready && <button className="btn" onClick={() => setSharing(true)}>Share link</button>}
+          {mine && <button className="btn" onClick={remove}>Delete</button>}
           <button className="btn primary" onClick={download} disabled={!ready}>Download</button>
         </div>
       </header>
@@ -135,7 +151,7 @@ export default function FileDetailPage() {
 
       <div className="file-meta">
         <label className="field"><span>Folder</span>
-          <select value={file.folder_id || ''} onChange={(e) => save({ folder_id: e.target.value || null })}>
+          <select disabled={!mine} value={file.folder_id || ''} onChange={(e) => save({ folder_id: e.target.value || null })}>
             <option value="">Unfiled</option>
             {options.map((f) => <option key={f.id} value={f.id}>{'\u00A0\u00A0'.repeat(f.depth)}{f.name}</option>)}
           </select>
@@ -144,11 +160,19 @@ export default function FileDetailPage() {
           <div className="field"><span>Tags</span></div>
           <div className="chips">
             {file.tags.map((t) => (
-              <button key={t} className="chip removable" onClick={() => save({ tags: file.tags.filter((x) => x !== t) })} aria-label={`Remove tag ${t}`}>{t} ✕</button>
+              <button key={t} className="chip removable" disabled={!mine} onClick={() => save({ tags: file.tags.filter((x) => x !== t) })} aria-label={`Remove tag ${t}`}>{t}{mine && ' ✕'}</button>
             ))}
           </div>
-          <form onSubmit={addTag} className="tag-form"><input value={tagDraft} onChange={(e) => setTagDraft(e.target.value)} placeholder="Add tag" aria-label="Add tag" /></form>
+          {mine && <form onSubmit={addTag} className="tag-form"><input value={tagDraft} onChange={(e) => setTagDraft(e.target.value)} placeholder="Add tag" aria-label="Add tag" /></form>}
         </div>
+        {mine && org && (
+          <label className="field team-toggle"><span>Team</span>
+            <select value={file.org_id ? 'team' : 'me'} onChange={(e) => save({ org_id: e.target.value === 'team' ? org.id : null })}>
+              <option value="me">Only me</option>
+              <option value="team">Shared with {org.name}</option>
+            </select>
+          </label>
+        )}
       </div>
 
       <section className="preview-box" aria-label="Preview">
@@ -167,10 +191,11 @@ export default function FileDetailPage() {
       </section>
 
       <label className="field"><span>Description</span>
-        <textarea rows={3} className="notes" value={desc} placeholder="Notes about this file (optional)"
+        <textarea rows={3} className="notes" readOnly={!mine} value={desc} placeholder="Notes about this file (optional)"
           onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== (file.description || '') && save({ description: desc })} />
       </label>
       {notice && <p className="toast" role="status">{notice}</p>}
+      {sharing && <FileShareDialog fileId={file.id} onClose={() => setSharing(false)} />}
     </div>
   );
 }

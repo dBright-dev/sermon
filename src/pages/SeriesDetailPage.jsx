@@ -3,6 +3,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase.js';
 import { useAuth } from '../auth.jsx';
 import { formatDate } from '../lib/sermon.js';
+import { useMyOrg } from '../lib/useMyOrg.js';
+import { artworkPath, validateArtwork, useSignedUrls } from '../lib/artwork.js';
+import { BUCKET } from '../lib/files.js';
 
 export default function SeriesDetailPage() {
   const { id } = useParams();
@@ -13,6 +16,8 @@ export default function SeriesDetailPage() {
   const [sermons, setSermons] = useState([]);
   const [available, setAvailable] = useState([]);
   const [error, setError] = useState('');
+  const { org } = useMyOrg();
+  const [artBusy, setArtBusy] = useState(false);
 
   const load = useCallback(async () => {
     const [s, inSeries, free] = await Promise.all([
@@ -28,10 +33,41 @@ export default function SeriesDetailPage() {
     setAvailable(free.data || []);
   }, [id, session.user.id]);
   useEffect(() => { load(); }, [load]);
+  const art = useSignedUrls([series?.artwork_path]);
+  const mine = series?.owner_id === session.user.id;
+
+  async function uploadArt(file) {
+    if (!file) return;
+    const problem = validateArtwork(file);
+    if (problem) return setError(problem);
+    setArtBusy(true); setError('');
+    const path = artworkPath(session.user.id, id, file);
+    const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, file, { contentType: file.type, upsert: false });
+    if (upErr) { setArtBusy(false); return setError(upErr.message); }
+    const old = series.artwork_path;
+    const { error: dbErr } = await supabase.from('series').update({ artwork_path: path }).eq('id', id);
+    if (dbErr) { await supabase.storage.from(BUCKET).remove([path]); setArtBusy(false); return setError(dbErr.message); }
+    if (old) await supabase.storage.from(BUCKET).remove([old]);
+    setSeries({ ...series, artwork_path: path }); setArtBusy(false);
+  }
+  async function removeArt() {
+    if (!window.confirm('Remove the artwork?')) return;
+    const old = series.artwork_path;
+    const { error: dbErr } = await supabase.from('series').update({ artwork_path: null }).eq('id', id);
+    if (dbErr) return setError(dbErr.message);
+    await supabase.storage.from(BUCKET).remove([old]);
+    setSeries({ ...series, artwork_path: null });
+  }
+  async function setTeam(value) {
+    const org_id = value === 'team' ? org.id : null;
+    const { error: err } = await supabase.from('series').update({ org_id }).eq('id', id);
+    if (err) return setError(err.message);
+    setSeries({ ...series, org_id });
+  }
 
   async function saveMeta(field) {
     const value = form[field].trim?.() ?? form[field];
-    if (field === 'title' && !value) return setForm({ ...form, title: series.title });
+    if (field === 'title' && !value) { setError('A series needs a title.'); return setForm({ ...form, title: series.title }); }
     const next = value === '' && field !== 'title' ? null : value;
     if (next === (series[field] ?? null) || (next === null && !series[field])) return;
     const { error: err } = await supabase.from('series').update({ [field]: next }).eq('id', id);
@@ -41,10 +77,8 @@ export default function SeriesDetailPage() {
 
   async function renumber(list) {
     setSermons(list);
-    const changed = list.map((s, i) => ({ s, i })).filter(({ s, i }) => s.series_order !== i);
-    const results = await Promise.all(changed.map(({ s, i }) => supabase.from('sermons').update({ series_order: i }).eq('id', s.id)));
-    const failed = results.find((r) => r.error);
-    if (failed) setError(failed.error.message);
+    const { error: err } = await supabase.rpc('reorder_series', { p_series: id, p_ids: list.map((s) => s.id) });
+    if (err) { setError(err.message); load(); return; }
     setSermons(list.map((s, i) => ({ ...s, series_order: i })));
   }
 
@@ -94,14 +128,41 @@ export default function SeriesDetailPage() {
         <div className="grow">
           <label className="sr-only" htmlFor="series-title">Series title</label>
           <input id="series-title" className="title-input serif" value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })} onBlur={() => saveMeta('title')} />
+            readOnly={!mine} onChange={(e) => setForm({ ...form, title: e.target.value })} onBlur={() => saveMeta('title')} />
         </div>
-        <div className="row gap wrap">
-          <button className="btn" onClick={deleteSeries}>Delete series</button>
-          <button className="btn primary" onClick={newSermon}>New sermon in series</button>
-        </div>
+        {mine && (
+          <div className="row gap wrap">
+            <button className="btn" onClick={deleteSeries}>Delete series</button>
+            <button className="btn primary" onClick={newSermon}>New sermon in series</button>
+          </div>
+        )}
       </header>
       {error && <p className="error" role="alert">{error}</p>}
+
+      <div className="series-extras">
+        <div className="art-box">
+          {series.artwork_path && art[series.artwork_path]
+            ? <img src={art[series.artwork_path]} alt={`Artwork for ${series.title}`} />
+            : <div className="art-empty muted small">No artwork</div>}
+          {mine && (
+            <div className="row gap wrap">
+              <label className="btn small-btn">
+                {artBusy ? 'Uploading…' : series.artwork_path ? 'Replace artwork' : 'Add artwork'}
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={artBusy} onChange={(e) => { uploadArt(e.target.files[0]); e.target.value = ''; }} />
+              </label>
+              {series.artwork_path && <button className="btn small-btn" onClick={removeArt}>Remove</button>}
+            </div>
+          )}
+        </div>
+        {mine && org && (
+          <label className="field team-toggle"><span>Team</span>
+            <select value={series.org_id ? 'team' : 'me'} onChange={(e) => setTeam(e.target.value)}>
+              <option value="me">Only me</option>
+              <option value="team">Visible to {org.name}</option>
+            </select>
+          </label>
+        )}
+      </div>
 
       <div className="file-meta">
         <label className="field"><span>Description</span>

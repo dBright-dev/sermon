@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase.js';
 import { useAuth } from '../auth.jsx';
+import OnboardingCard from '../components/OnboardingCard.jsx';
 import { STATUSES, formatDate } from '../lib/sermon.js';
 
 export default function LibraryPage() {
@@ -13,28 +14,36 @@ export default function LibraryPage() {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
   const [tag, setTag] = useState('');
+  const [limit, setLimit] = useState(24);
+  const [more, setMore] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     let q = supabase
       .from('sermons')
       .select('id,title,date,status,tags,scripture_refs,updated_at')
+      .eq('owner_id', session.user.id)
       .order('updated_at', { ascending: false });
     if (status !== 'all') q = q.eq('status', status);
     if (tag) q = q.contains('tags', [tag]);
     if (query.trim()) q = q.textSearch('search_tsv', query.trim(), { type: 'websearch', config: 'english' });
-    const { data, error: err } = await q;
+    const { data, error: err } = await q.range(0, limit); // one extra row tells us whether there is more
     if (err) setError(err.message);
-    else { setSermons(data); setError(''); }
+    else { setMore(data.length > limit); setSermons(data.slice(0, limit)); setError(''); }
     setLoading(false);
-  }, [query, status, tag]);
+  }, [query, status, tag, limit, session.user.id]);
 
   useEffect(() => {
     const t = setTimeout(load, 250);
     return () => clearTimeout(t);
   }, [load]);
 
-  const allTags = useMemo(() => [...new Set(sermons.flatMap((s) => s.tags))].sort(), [sermons]);
+  const [allTags, setAllTags] = useState([]);
+  useEffect(() => {
+    supabase.from('sermons').select('tags').eq('owner_id', session.user.id).then(({ data }) => {
+      setAllTags([...new Set((data || []).flatMap((s) => s.tags || []))].sort());
+    });
+  }, [session.user.id, sermons.length]);
 
   async function duplicate(id) {
     const { data: src, error: e1 } = await supabase.from('sermons').select('*').eq('id', id).single();
@@ -49,6 +58,9 @@ export default function LibraryPage() {
         manuscript: src.manuscript,
         tags: src.tags,
         scripture_refs: src.scripture_refs,
+        folder_id: src.folder_id,
+        series_id: src.series_id,
+        series_order: src.series_order ?? 0,
       })
       .select('id')
       .single();
@@ -72,7 +84,7 @@ export default function LibraryPage() {
         </div>
         <label className="search">
           <span className="sr-only">Search sermons</span>
-          <input type="search" placeholder="Search “Easter”, “John 3”…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input type="search" placeholder="Search “Easter”, “John 3”…" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(24); }} />
         </label>
       </header>
 
@@ -90,6 +102,7 @@ export default function LibraryPage() {
         )}
       </div>
 
+      <OnboardingCard userId={session.user.id} sermonCount={sermons.length} />
       {error && <p className="error" role="alert">{error}</p>}
       {loading && <p className="muted">Loading…</p>}
       {!loading && sermons.length === 0 && (
@@ -119,6 +132,7 @@ export default function LibraryPage() {
           </article>
         ))}
       </div>
+      {more && <div className="row center-row"><button className="btn" onClick={() => setLimit((n) => n + 24)}>Show more sermons</button></div>}
     </div>
   );
 }
